@@ -1,0 +1,53 @@
+name = "synthetic"
+description = """Idealized TAM-style outlet glacier with a known friction field and a bed sill.
+Used to develop the inverse problem formulation: we choose the truth, generate
+pseudo grounding-zone and exposure-age observations, and test whether the
+machinery recovers the flux history."""
+synthetic = true
+
+# RectangleMesh convention: 1 = inflow, 2 = ice front, 3 and 4 = side walls.
+dirichlet_ids = [1]
+side_wall_ids = [3, 4]
+
+[geometry]
+Lx = 200e3
+Ly = 40e3
+nx = 100
+ny = 24
+
+# Along-flow bed: ramp from above sea level to deep below, plus a sill at
+# 130 km. The sill crest is a stable grounding-line position; upstream of it
+# the bed is retrograde and retreat is unstable.
+bed_inland = 300.0
+bed_front = -700.0
+sill_height = 250.0
+sill_center = 130e3
+sill_width = 30e3
+
+# Across-flow: flat-bottomed trough with steep walls.
+wall_height = 800.0
+wall_exponent = 4.0
+
+# The surface is prescribed and thickness follows from the bed. Prescribing
+# thickness instead would put the surface 800 m higher over the trough walls
+# than mid-channel, which blows the model up on the first step.
+surface_inland = 2100.0
+surface_front = 60.0
+surface_exponent = 1.2
+min_thickness = 30.0
+
+# The truth we try to recover: a driving-stress balance plus two sticky spots.
+balance_fraction = 0.95
+ramp_floor = 0.05
+sticky_amplitude = 0.6
+sticky_centers = [50e3, 95e3]
+sticky_radius = 15e3
+
+temperature = 260.0
+velocity_inland = 20.0
+velocity_front = 800.0
+
+[inversion]
+regularization_length = 5e3
+velocity_sigma = 5.0
+max_iterations = 50

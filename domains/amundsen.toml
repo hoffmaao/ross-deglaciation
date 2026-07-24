@@ -1,0 +1,6 @@
+name = "amundsen"
+description = "Amundsen Glacier, Queen Maud Mountains (86.1S, 161.8W). Ross-draining, adjacent to Scott and Reedy. NOT the Amundsen Sea Embayment."
+outline = "amundsen.geojson"
+
+[mesh]
+lcar = 5e3

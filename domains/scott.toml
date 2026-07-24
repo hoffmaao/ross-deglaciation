@@ -1,0 +1,6 @@
+name = "scott"
+description = "Scott Glacier (86.1S, 151.5W), Queen Maud Mountains."
+outline = "scott.geojson"
+
+[mesh]
+lcar = 5e3
