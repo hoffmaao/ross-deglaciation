@@ -241,11 +241,13 @@ def invert_downstream_history(
 
     obs_ages = sorted(observed_surfaces, reverse=True)
 
+    n_steps = max(1, int(round((control_ages[0] - control_ages[-1]) / dt)))
+
     def objective_and_gradient(x):
         for v, xi in zip(control_values, x):
             v.dat.data[:] = xi
-        reset_manager("multistage", {"blocks": max(1, len(control_ages)),
-                                     "snaps_in_ram": max(1, len(control_ages))})
+        reset_manager("multistage", {"blocks": n_steps,
+                                     "snaps_in_ram": min(n_steps, 30)})
         start_manager()
         J = _forward(state, config, solver, A, control_values, control_ages,
                      obs_ages, dt, min_thickness, accumulation, gamma,

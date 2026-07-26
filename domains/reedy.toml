@@ -2,5 +2,10 @@ name = "reedy"
 description = "Reedy Glacier (85.9S, 129.8W), head of the Ross embayment. Note: mesh/reedy.geo in the old beardmore project was mislabelled and actually held the Beardmore outline."
 outline = "reedy.geojson"
 
+# The terminus is the outlet segment, identified by its large outward ice flux
+# (h * u.n); all other exterior boundaries are inflow.
+inflow_ids = [1, 2, 3, 4, 5, 6]
+terminus_ids = [7]
+
 [mesh]
 lcar = 5e3

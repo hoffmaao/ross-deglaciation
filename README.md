@@ -46,11 +46,17 @@ The package:
 | module | responsibility |
 |---|---|
 | `config` | load a domain's TOML into a `DomainConfig` |
-| `meshing` | outline -> Firedrake mesh; boundary IDs from the mesh |
+| `meshing` | outline -> Firedrake mesh; boundary IDs and roles from the mesh |
 | `observations` | BedMachine + MEaSUREs fields on a mesh |
-| `inverse` | infer basal friction from surface velocity |
+| `physics` | shared ice physics: terminus condition, grounding-zone flux |
+| `inverse` | Stage 1: joint snapshot inversion for traction and fluidity |
+| `paleo` | Stage 2: time-dependent inversion for the downstream surface history |
+| `transient` | Stage 2 forward model driven by a downstream-thickness history |
+| `dual` | icepack2 dual/mixed SSA forward model, solvable at zero thickness |
+| `tlm_flow` | tlm_adjoint-compatible flow solver with a tapeable Dirichlet BC |
+| `misfit` | discrete-observation l2 likelihood (vendored from the MISMIP DA) |
+| `prior` | Whittle-Matern spatial and temporal priors (vendored from the MISMIP DA) |
 | `state` | read/write the `ModelState` scripts hand each other |
-| `transient` | prognostic deglacial runs (CFL-aware) |
 | `constraints` | paleo forward operators; the data-ingest seam |
 | `synthetic` | idealized glacier with a known answer |
 | `plotting` | map plots over the MOA mosaic |
@@ -74,21 +80,15 @@ python scripts/invert.py beardmore nimrod
 python scripts/invert.py --all
 ```
 
-Run the synthetic problem-formulation experiment:
-
-```sh
-python scripts/synthetic_experiment.py
-```
-
 In code:
 
 ```python
-from rossdeglac import load_domain, build_mesh, load_observations, invert_friction
+from rossdeglac import load_domain, build_mesh, load_observations, invert
 
 config = load_domain("beardmore")
 mesh = build_mesh(config)
 obs = load_observations(mesh, config)
-state = invert_friction(obs, config)
+state = invert(obs, config)
 state.save(config.run_dir / "modern_state.h5")
 ```
 

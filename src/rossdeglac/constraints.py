@@ -240,8 +240,7 @@ def load_constraints(domain: str) -> ConstraintSet:
 
     Not implemented. This is the seam where compiled exposure ages (ICE-D style)
     and Ross core facies interpretations get read in. Until then, build a
-    :class:`ConstraintSet` explicitly - see
-    ``scripts/synthetic_experiment.py`` for how pseudo-observations are made.
+    :class:`ConstraintSet` explicitly.
     """
     raise NotImplementedError(
         f"no constraint database yet for {domain!r}; construct a ConstraintSet "

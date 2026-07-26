@@ -2,5 +2,10 @@ name = "byrd"
 description = "Byrd Glacier (81.1S, 154.7E). Largest TAM outlet by flux; northernmost of the transect."
 outline = "byrd.geojson"
 
+# The terminus is the outlet segment, identified by its large outward ice flux
+# (h * u.n); all other exterior boundaries are inflow.
+inflow_ids = [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13]
+terminus_ids = [6]
+
 [mesh]
 lcar = 5e3
