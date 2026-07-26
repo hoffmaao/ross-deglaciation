@@ -122,7 +122,9 @@ def bed_elevation(mesh, geometry: SyntheticGeometry, Q):
         -(((x - geometry.sill_center) / geometry.sill_width) ** 2)
     )
     ŷ = (y - geometry.Ly / 2) / (geometry.Ly / 2)
-    walls = geometry.wall_height * ŷ**geometry.wall_exponent
+    # abs() so a non-even exponent doesn't invert one wall or (for a fractional
+    # exponent) produce NaN over the y < Ly/2 half from a negative base.
+    walls = geometry.wall_height * abs(ŷ) ** geometry.wall_exponent
 
     return firedrake.Function(Q).interpolate(ramp + sill + walls)
 
@@ -165,7 +167,7 @@ def true_friction(mesh, geometry: SyntheticGeometry, Q):
     blowing up where the ice is at flotation, and is where the truth stops being
     exactly in balance - on the shelf, which carries no basal drag anyway.
     """
-    from .inverse import flotation_ramp
+    from .physics import flotation_ramp
 
     b, h, s = initial_geometry(mesh, geometry, Q)
     τ_d = -ρ_I * g * h * firedrake.grad(s)
@@ -197,9 +199,14 @@ def initial_geometry(mesh, geometry: SyntheticGeometry, Q):
     x, _ = firedrake.SpatialCoordinate(mesh)
     b = bed_elevation(mesh, geometry, Q)
     ξ = x / geometry.Lx
+    # Guard the base: at x = Lx exactly, floating point can make (1 - ξ) a tiny
+    # negative number, and a negative base raised to a fractional exponent is
+    # NaN - which the thickness floor below then silently pins to min_thickness,
+    # degenerating the whole terminus. Clamp to >= 0 first.
+    downflow = max_value(1 - ξ, 0.0)
     s_expr = geometry.surface_front + (
         geometry.surface_inland - geometry.surface_front
-    ) * (1 - ξ) ** geometry.surface_exponent
+    ) * downflow ** geometry.surface_exponent
     h = firedrake.Function(Q).interpolate(
         max_value(s_expr - b, geometry.min_thickness)
     )
@@ -232,11 +239,17 @@ def synthetic_observations(mesh, config: DomainConfig, degree: int = 2) -> Obser
 
 
 def solve_velocity(config: DomainConfig, geometry: SyntheticGeometry, h, s, C, u_guess):
-    r"""Diagnostic solve with a flotation-ramped Weertman law."""
+    r"""Diagnostic solve with the terminus condition and a flotation-ramped law.
+
+    The downstream thickness is the initial thickness itself, so the terminus is
+    in balance with the starting geometry - the same convention Stage 1 uses.
+    """
     import icepack.models.friction
     import icepack.solvers
 
-    from .inverse import DIAGNOSTIC_SOLVER_PARAMETERS, flotation_ramp
+    from .inverse import DIAGNOSTIC_SOLVER_PARAMETERS
+    from .meshing import boundary_roles
+    from .physics import flotation_ramp, terminus
 
     def friction(**kwargs):
         return icepack.models.friction.bed_friction(
@@ -245,17 +258,23 @@ def solve_velocity(config: DomainConfig, geometry: SyntheticGeometry, h, s, C, u
             * flotation_ramp(kwargs["thickness"], kwargs["surface"]),
         )
 
-    model = icepack.models.IceStream(friction=friction)
+    model = icepack.models.IceStream(friction=friction, terminus=terminus)
+    roles = boundary_roles(config, h.function_space().mesh())
     solver = icepack.solvers.FlowSolver(
         model,
-        dirichlet_ids=config.dirichlet_ids or [1],
-        side_wall_ids=list(config.side_wall_ids) or [3, 4],
+        dirichlet_ids=roles["inflow"],
+        side_wall_ids=roles["side_wall"],
         diagnostic_solver_type="petsc",
         diagnostic_solver_parameters=DIAGNOSTIC_SOLVER_PARAMETERS,
     )
     A = icepack.rate_factor(Constant(geometry.temperature))
     return solver.diagnostic_solve(
-        velocity=u_guess, thickness=h, surface=s, fluidity=A, friction=C
+        velocity=u_guess,
+        thickness=h,
+        surface=s,
+        fluidity=A,
+        friction=C,
+        thickness_downstream=h,
     )
 
 

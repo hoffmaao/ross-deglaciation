@@ -39,13 +39,7 @@ from icepack.constants import ice_density as ρ_I, water_density as ρ_W
 # --------------------------------------------------------------------------
 
 
-def height_above_flotation(thickness, bed):
-    r"""Thickness in excess of what would float, meters.
-
-    Positive where grounded, negative where afloat. Zero contour is the
-    grounding line.
-    """
-    return thickness + (ρ_W / ρ_I) * firedrake.min_value(bed, 0)
+from .physics import height_above_flotation  # noqa: F401  (re-exported)
 
 
 def grounded_fraction(state) -> float:
@@ -63,11 +57,14 @@ def grounded_fraction(state) -> float:
 
 
 def grounding_line_position(state, y: float, xs: np.ndarray) -> float:
-    r"""Along-flow position where the ice goes afloat, on the line ``y``.
+    r"""Seaward-most along-flow position still grounded, on the line ``y``.
 
-    Returns the largest ``x`` in ``xs`` still grounded, by bisection on the
-    height-above-flotation field. ``nan`` if the whole line is grounded or the
-    whole line is afloat.
+    ``xs`` is ordered inflow -> terminus. Returns the largest ``x`` still
+    grounded (the seaward-most grounded/afloat crossing), interpolated on the
+    height-above-flotation field; ``nan`` if the whole line is grounded or the
+    whole line is afloat. On a pinned-sill state this is the sill grounding
+    line, not the upstream one - the choice matters because a thinned retrograde
+    reach can produce grounded/afloat/grounded-on-sill/afloat.
     """
     Q = state.thickness.function_space()
     haf = firedrake.Function(Q).interpolate(
@@ -79,12 +76,12 @@ def grounding_line_position(state, y: float, xs: np.ndarray) -> float:
     grounded = values > 0
     if np.all(grounded) or not np.any(grounded):
         return float("nan")
-    # Last grounded point before the first ungrounded one.
-    index = int(np.argmax(~grounded))
-    if index == 0:
-        return float("nan")
-    x0, x1 = xs[index - 1], xs[index]
-    v0, v1 = values[index - 1], values[index]
+    # Seaward-most grounded node, then the crossing just beyond it.
+    last_grounded = int(np.max(np.nonzero(grounded)))
+    if last_grounded == len(xs) - 1:
+        return float(xs[last_grounded])
+    x0, x1 = xs[last_grounded], xs[last_grounded + 1]
+    v0, v1 = values[last_grounded], values[last_grounded + 1]
     return float(x0 + (x1 - x0) * v0 / (v0 - v1))
 
 

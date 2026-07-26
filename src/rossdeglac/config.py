@@ -46,8 +46,23 @@ class Inversion:
     regularization_length: float = 10e3
     #: Assumed velocity error standard deviation, in meters/year.
     velocity_sigma: float = 5.0
-    #: Depth-averaged ice temperature, in Kelvin.
+    #: Depth-averaged ice temperature, in Kelvin. Sets the fluidity prior mean
+    #: A_0 = rate_factor(temperature); log-fluidity is pulled toward 0 (A = A_0).
     temperature: float = 260.0
+    #: Whether Stage 1 jointly infers fluidity alongside traction.
+    invert_fluidity: bool = True
+    #: Regularization length for the log-fluidity field, in meters.
+    fluidity_regularization_length: float = 10e3
+    #: Strength of the temperature prior pulling log-fluidity toward 0. Larger
+    #: keeps fluidity nearer A_0, damping the ill-posed traction/fluidity split.
+    #: Traction and fluidity are only weakly separable from surface velocity on
+    #: grounded ice, so this needs to be fairly strong; expect per-domain tuning.
+    fluidity_prior_weight: float = 50.0
+    #: Optimization algorithm: "bfgs" (gradient-only, robust) or "trust-region"
+    #: (Newton, faster but needs a well-defined Hessian). ``None`` picks bfgs
+    #: when fluidity is inverted - the flotation ramp's non-smoothness makes the
+    #: joint Hessian ill-defined - and trust-region otherwise.
+    algorithm: typing.Optional[str] = None
     gradient_tolerance: float = 1e-4
     step_tolerance: float = 1e-1
     max_iterations: int = 50
@@ -60,9 +75,16 @@ class DomainConfig:
     description: str = ""
     #: Outline file, relative to ``meshes/`` unless absolute.
     outline: typing.Optional[str] = None
-    #: Boundary IDs to hold at the observed velocity. ``None`` means *every*
-    #: exterior boundary of the mesh, discovered at solve time.
-    dirichlet_ids: typing.Optional[list] = None
+    #: Inflow boundary IDs, held at the observed velocity (Dirichlet). These
+    #: must NOT include the downstream boundary, or there is no ice front for
+    #: the terminus condition to act on.
+    inflow_ids: typing.Optional[list] = None
+    #: Downstream / grounding-zone boundary IDs, where the terminus condition
+    #: (prescribed downstream thickness ``h_D``) applies and grounding-zone flux
+    #: is measured. icepack derives the ice front as every exterior boundary
+    #: that is neither inflow nor side wall; this field names it explicitly so
+    #: the choice is checked and the flux gate is known.
+    terminus_ids: typing.Optional[list] = None
     #: Boundary IDs treated as free-slip side walls.
     side_wall_ids: list = dataclasses.field(default_factory=list)
     #: Padding around the outline for basemap plots, in meters.

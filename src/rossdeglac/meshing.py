@@ -64,20 +64,59 @@ def read_outline(config: DomainConfig):
 def exterior_ids(mesh) -> list:
     r"""Every boundary marker actually present in a mesh.
 
-    The original notebooks hard-coded ``[1, ..., 7]``, which happens to be right
-    for Amundsen, Beardmore and Nimrod but silently leaves boundary segments
-    unconstrained on domains with more of them - Byrd has 13, Reedy 15.
+    The original notebooks hard-coded ``[1, ..., 7]``, correct only for Amundsen,
+    Beardmore and Nimrod (Byrd has 13 segments, Scott 5), so roles are resolved
+    against this instead.
     """
     return sorted(int(index) for index in mesh.exterior_facets.unique_markers)
 
 
-def dirichlet_ids(config: DomainConfig, mesh) -> list:
-    r"""Boundary IDs to constrain to the observed velocity.
+def boundary_roles(config: DomainConfig, mesh) -> dict:
+    r"""Resolve and validate the inflow / terminus / side-wall partition.
 
-    Falls back to every exterior boundary when the domain does not name them,
-    minus anything listed as a free-slip side wall.
+    icepack treats every exterior boundary that is neither Dirichlet (inflow)
+    nor side wall as the ice front where the terminus condition acts. So the
+    inflow must be named explicitly and must exclude the downstream boundary -
+    otherwise there is no ice front and ``h_D`` has nothing to act on.
+
+    Returns a dict with ``inflow``, ``terminus`` and ``side_wall`` id lists.
+    Raises if the declared terminus disagrees with what icepack would derive.
     """
-    ids = config.dirichlet_ids
-    if ids is None:
-        ids = exterior_ids(mesh)
-    return [index for index in ids if index not in config.side_wall_ids]
+    exterior = set(exterior_ids(mesh))
+    side_wall = [i for i in (config.side_wall_ids or []) if i in exterior]
+
+    if config.inflow_ids is None:
+        raise ValueError(
+            f"domain {config.name!r} does not declare inflow_ids; the terminus "
+            "framework needs the inflow boundary named so the remainder can be "
+            "the ice front (see rossdeglac.physics.terminus)"
+        )
+    inflow = [i for i in config.inflow_ids if i in exterior]
+
+    derived_terminus = sorted(exterior - set(inflow) - set(side_wall))
+    if config.terminus_ids is not None:
+        declared = sorted(i for i in config.terminus_ids if i in exterior)
+        if declared != derived_terminus:
+            raise ValueError(
+                f"domain {config.name!r}: declared terminus_ids {declared} do "
+                f"not match icepack's ice front {derived_terminus} (= exterior "
+                "minus inflow minus side walls). Fix inflow_ids/side_wall_ids."
+            )
+    if not derived_terminus:
+        raise ValueError(
+            f"domain {config.name!r} leaves no ice-front boundary; inflow_ids "
+            "and side_wall_ids together cover the whole exterior, so there is "
+            "no terminus for the downstream thickness to act on."
+        )
+
+    return {"inflow": inflow, "terminus": derived_terminus, "side_wall": side_wall}
+
+
+def inflow_ids(config: DomainConfig, mesh) -> list:
+    r"""Dirichlet (inflow) boundary IDs."""
+    return boundary_roles(config, mesh)["inflow"]
+
+
+def terminus_ids(config: DomainConfig, mesh) -> list:
+    r"""Downstream / grounding-zone (ice-front) boundary IDs."""
+    return boundary_roles(config, mesh)["terminus"]

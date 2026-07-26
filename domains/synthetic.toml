@@ -6,7 +6,11 @@ machinery recovers the flux history."""
 synthetic = true
 
 # RectangleMesh convention: 1 = inflow, 2 = ice front, 3 and 4 = side walls.
-dirichlet_ids = [1]
+# The ice front (2) is the downstream/grounding-zone boundary where the
+# terminus condition (downstream thickness h_D) applies - it is deliberately
+# NOT a Dirichlet boundary.
+inflow_ids = [1]
+terminus_ids = [2]
 side_wall_ids = [3, 4]
 
 [geometry]
@@ -19,20 +23,22 @@ ny = 24
 # 130 km. The sill crest is a stable grounding-line position; upstream of it
 # the bed is retrograde and retreat is unstable.
 bed_inland = 300.0
-bed_front = -700.0
+bed_front = -300.0
 sill_height = 250.0
 sill_center = 130e3
 sill_width = 30e3
 
-# Across-flow: flat-bottomed trough with steep walls.
-wall_height = 800.0
+# Across-flow: flat-bottomed trough with moderate walls. Kept gentle so the
+# ice front carries substantial, fairly uniform thickness (not floored at the
+# margins), which the downstream-thickness control h_D needs to be well-posed.
+wall_height = 400.0
 wall_exponent = 4.0
 
 # The surface is prescribed and thickness follows from the bed. Prescribing
 # thickness instead would put the surface 800 m higher over the trough walls
 # than mid-channel, which blows the model up on the first step.
 surface_inland = 2100.0
-surface_front = 60.0
+surface_front = 500.0
 surface_exponent = 1.2
 min_thickness = 30.0
 
