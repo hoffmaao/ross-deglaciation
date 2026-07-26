@@ -36,7 +36,6 @@ domains/         one TOML per glacier - the only per-glacier knobs
 meshes/          outline GeoJSON (source of truth); .msh/.geo are generated
 src/rossdeglac/  the package
 scripts/         CLI entry points
-notebooks/       figure and exploration notebooks (thin drivers)
 legacy/          the original per-glacier notebooks, unmodified
 runs/            checkpoint outputs (git-ignored)
 ```
@@ -107,11 +106,13 @@ exist to solve.
 ## Status
 
 - [x] shared package; per-domain configs; six real domains + synthetic
-- [x] friction inversion, ported to Firedrake 2026
+- [x] Stage 1: joint traction + fluidity snapshot inversion, ported to Firedrake 2026
 - [x] CFL-aware deglacial transient
 - [x] paleo forward operators (exposure age, grounding-zone)
+- [x] Stage 2 machinery: tlm_adjoint time-dependent inversion for `s_D(t)` (`paleo`)
+- [ ] dual-form forward wiring: inflow BC on the mixed space, dual-native
+      synthetic truth, VI mass transient; then re-point Stage 2 at it
 - [ ] real constraint database (`constraints.load_constraints` is the seam)
-- [ ] joint inversion of flux history against the paleo constraints
 - [ ] thermomechanical coupling (see `legacy/amundsen-hybrid.ipynb`)
 
 ## Porting notes

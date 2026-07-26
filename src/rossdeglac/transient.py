@@ -3,9 +3,9 @@ r"""Stage 2 forward model: evolve a glacier under a downstream-thickness history
 The transient is driven by the terminus condition, not by a prescribed melt
 rate. Lowering the downstream thickness ``h_D`` at the terminus reduces the
 back-stress on the outlet, which speeds it up, thins it, and retreats the
-grounding zone; raising ``h_D`` does the reverse. The *history* ``h_D(t)`` is
-the control that Stage 2 (:mod:`rossdeglac.paleo`) infers from observed surface
-elevation change.
+grounding zone; raising ``h_D`` does the reverse. Stage 2
+(:mod:`rossdeglac.paleo`) drives this history through its control, the
+downstream surface-elevation history ``s_D(t)``, via ``h_D = s_D - bed``.
 
 A "history" here is a list of ``(age, ModelState)`` pairs, ages in years before
 present, oldest first - the object the observation operators consume.

@@ -4,9 +4,10 @@ Two-stage inverse framework:
 
 * **Stage 1** - :func:`invert` infers modern basal traction and ice fluidity
   from surface elevation and velocity.
-* **Stage 2** - :mod:`rossdeglac.paleo` infers the downstream-thickness history
-  ``h_D(t)`` from the record of past surface-elevation change, yielding the
-  grounding-zone flux history.
+* **Stage 2** - :mod:`rossdeglac.paleo` infers the downstream surface-elevation
+  history ``s_D(t)`` from the record of past surface-elevation change (the
+  downstream thickness follows the local bed, ``h_D = s_D - bed``), yielding
+  the grounding-zone flux history.
 
 Typical Stage 1 use::
 
