@@ -1,0 +1,11 @@
+name = "scott"
+description = "Scott Glacier (86.1S, 151.5W), Queen Maud Mountains."
+outline = "scott.geojson"
+
+# The terminus is the outlet segment, identified by its large outward ice flux
+# (h * u.n); all other exterior boundaries are inflow.
+inflow_ids = [1, 2, 3, 4]
+terminus_ids = [5]
+
+[mesh]
+lcar = 5e3

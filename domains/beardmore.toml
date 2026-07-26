@@ -1,0 +1,11 @@
+name = "beardmore"
+description = "Beardmore Glacier, Queen Alexandra Range (84.9S, 167.8E). Largest of the central TAM outlets; has published exposure-age thinning records."
+outline = "beardmore.geojson"
+
+# The terminus is the outlet segment, identified by its large outward ice flux
+# (h * u.n); all other exterior boundaries are inflow.
+inflow_ids = [1, 2, 3, 5, 6, 7]
+terminus_ids = [4]
+
+[mesh]
+lcar = 5e3

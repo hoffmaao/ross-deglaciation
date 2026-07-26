@@ -1,0 +1,18 @@
+# Run outputs - regenerate with scripts/invert.py
+runs/
+
+# Generated meshes; outlines in meshes/*.geojson are the source of truth
+meshes/*.msh
+meshes/*.geo
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+build/
+dist/
+
+# Firedrake
+.cache/
+firedrake-*.log

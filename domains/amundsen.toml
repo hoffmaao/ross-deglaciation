@@ -1,0 +1,11 @@
+name = "amundsen"
+description = "Amundsen Glacier, Queen Maud Mountains (86.1S, 161.8W). Ross-draining, adjacent to Scott and Reedy. NOT the Amundsen Sea Embayment."
+outline = "amundsen.geojson"
+
+# The terminus is the outlet segment, identified by its large outward ice flux
+# (h * u.n); all other exterior boundaries are inflow.
+inflow_ids = [1, 2, 3, 4, 6, 7]
+terminus_ids = [5]
+
+[mesh]
+lcar = 5e3
