@@ -110,8 +110,11 @@ exist to solve.
 - [x] CFL-aware deglacial transient
 - [x] paleo forward operators (exposure age, grounding-zone)
 - [x] Stage 2 machinery: tlm_adjoint time-dependent inversion for `s_D(t)` (`paleo`)
-- [ ] dual-form forward wiring: inflow BC on the mixed space, dual-native
-      synthetic truth, VI mass transient; then re-point Stage 2 at it
+- [x] dual momentum: MISMIP-regularized, converges on the outlet geometry and
+      tapes with tlm_adjoint (BC-free by default; inflow enters through the
+      mass balance, not a velocity Dirichlet BC)
+- [ ] dual-form forward wiring: dual-native synthetic truth, VI mass
+      transient; then re-point Stage 2 at it
 - [ ] real constraint database (`constraints.load_constraints` is the seam)
 - [ ] thermomechanical coupling (see `legacy/amundsen-hybrid.ipynb`)
 
