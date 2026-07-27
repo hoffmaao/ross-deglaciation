@@ -18,6 +18,8 @@ Importing this module pulls in icepack2/irksome; it does not import icepack's
 pyadjoint statistics, so it composes with ``tlm_adjoint`` for the Stage 2 adjoint.
 """
 
+import warnings
+
 import numpy as np
 
 import ufl
@@ -46,7 +48,9 @@ from icepack2.constants import (
 from .config import DomainConfig
 from .meshing import boundary_roles
 
-#: Reference stress for the characteristic-scale rheology, MPa.
+#: Reference stress for the characteristic-scale rheology, MPa. Reserved for
+#: the dual-native friction parameterization ``K = u_c / tau_c^m`` (the planned
+#: rainier-scale ``K ~ 1e5`` synthetic truth).
 TAU_C = 0.1
 
 MOMENTUM_SOLVER_PARAMETERS = {
@@ -149,7 +153,8 @@ def momentum_forms(z, h, s, friction, fluidity, config, mesh, h_D=None,
 
 
 def make_momentum_solver(z, h, s, friction, fluidity, config, mesh, u_inflow=None,
-                         h_D=None, h_min=1.0, use_bcs=False):
+                         h_D=None, h_min=1.0, alpha=1e-4, H_ref=None,
+                         use_bcs=False):
     r"""Configured dual momentum solver plus its continuation callable.
 
     Returns ``(solver, (n, m), solve_with_continuation)``. The flow-law and
@@ -167,9 +172,17 @@ def make_momentum_solver(z, h, s, friction, fluidity, config, mesh, u_inflow=Non
     ``thickness_inflow``.
     """
     F, J_r, (n, m) = momentum_forms(
-        z, h, s, friction, fluidity, config, mesh, h_D=h_D, h_min=h_min
+        z, h, s, friction, fluidity, config, mesh, h_D=h_D, h_min=h_min,
+        alpha=alpha, H_ref=H_ref,
     )
     bcs = None
+    if not use_bcs and u_inflow is not None:
+        warnings.warn(
+            "u_inflow is ignored because use_bcs=False: the momentum solve is "
+            "BC-free (friction-anchored, taping-safe). Pass use_bcs=True to "
+            "impose the inflow Dirichlet BC in non-taped forward experiments.",
+            stacklevel=2,
+        )
     if use_bcs:
         roles = boundary_roles(config, mesh)
         inflow, side_walls = roles["inflow"], roles["side_wall"]
@@ -194,7 +207,10 @@ def make_momentum_solver(z, h, s, friction, fluidity, config, mesh, u_inflow=Non
     )
 
     def solve(steps=5):
-        for r in np.linspace(0.0, 1.0, steps):
+        if steps < 1:
+            raise ValueError(f"steps must be >= 1, got {steps}")
+        ramp = np.linspace(0.0, 1.0, steps) if steps >= 2 else np.array([1.0])
+        for r in ramp:
             n.assign((1 - r) + r * glen_flow_law)
             m.assign((1 - r) + r * m_slide)
             solver.solve()
@@ -203,7 +219,8 @@ def make_momentum_solver(z, h, s, friction, fluidity, config, mesh, u_inflow=Non
 
 
 def solve_momentum(mesh, h, s, friction, fluidity, config, u_init=None,
-                   u_inflow=None, h_D=None, h_min=1.0, steps=5, use_bcs=False):
+                   u_inflow=None, h_D=None, h_min=1.0, alpha=1e-4, H_ref=None,
+                   steps=5, use_bcs=False):
     r"""Diagnostic dual-form velocity solve. Returns the mixed function ``z``.
 
     The velocity is ``z.subfunctions[0]``; ``firedrake.split(z)[0]`` inside forms.
@@ -222,7 +239,8 @@ def solve_momentum(mesh, h, s, friction, fluidity, config, u_init=None,
         z.subfunctions[0].dat.data[:] = u_cg1.dat.data_ro
     _, _, solve = make_momentum_solver(
         z, h, s, friction, fluidity, config, mesh,
-        u_inflow=u_inflow, h_D=h_D, h_min=h_min, use_bcs=use_bcs,
+        u_inflow=u_inflow, h_D=h_D, h_min=h_min, alpha=alpha, H_ref=H_ref,
+        use_bcs=use_bcs,
     )
     solve(steps=steps)
     return z
