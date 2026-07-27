@@ -90,36 +90,53 @@ def downstream_terminus(u, h, h_D, terminus_ids):
 
 
 def momentum_forms(z, h, s, friction, fluidity, config, mesh, h_D=None,
-                   h_min=1.0):
-    r"""Return ``(F, J_r)`` for the dual momentum balance.
+                   h_min=1.0, alpha=1e-4, H_ref=None):
+    r"""Return ``(F, J_r, (n, m))`` for the regularized dual momentum balance.
 
-    ``F`` is the residual; ``J_r`` is the Jacobian of a thickness-regularized
-    residual (``max(h_min, h)``), which keeps the linear solves well-posed where
-    the ice has thinned to nothing.
+    Follows the icepack2 MISMIP recipe, which is far more robust than the bare
+    minimization form once boundary conditions are imposed:
+
+    * a **linear (n=m=1) regularization** term scaled by ``alpha`` is added to
+      the cubic constitutive relations, so the degenerate zero-strain-rate /
+      zero-stress Jacobian stays invertible;
+    * the constitutive (viscous / friction) power uses a **fixed reference
+      thickness** ``H_ref`` instead of the evolving ``h``, decoupling the
+      rheology conditioning from thin ice - only the momentum-balance constraint
+      sees the true ``h``.
+
+    ``n`` and ``m`` are returned so the caller can ramp them 1 -> 3 together.
     """
     n = Constant(glen_flow_law)
+    m = Constant(m_slide)
     A = fluidity
     K = sliding_coefficient(friction)
-    τ_c = Constant(TAU_C)
-    rheology = {
-        "flow_law_exponent": n,
-        "flow_law_coefficient": A,  # ε_c / τ_c^n with ε_c = A τ_c^n
-        "sliding_exponent": Constant(m_slide),
-        "sliding_coefficient": K,
-    }
-    fns = [
-        model.minimization.viscous_power,
-        model.minimization.friction_power,
-        model.minimization.momentum_balance,
-    ]
+    if H_ref is None:
+        H_ref = float(firedrake.assemble(h * firedrake.dx) /
+                      firedrake.assemble(Constant(1.0) * firedrake.dx(mesh)))
+    H = Constant(H_ref)
+    α = Constant(alpha)
+
     u, M, τ = firedrake.split(z)
+    viscous = model.minimization.viscous_power
+    friction_p = model.minimization.friction_power
+    balance = model.minimization.momentum_balance
+
+    def rheo(nn, mm):
+        return {"flow_law_exponent": nn, "flow_law_coefficient": A,
+                "sliding_exponent": mm, "sliding_coefficient": K}
 
     def assemble_L(thickness):
-        fields = {
-            "velocity": u, "membrane_stress": M, "basal_stress": τ,
-            "thickness": thickness, "surface": s,
-        }
-        L = sum(fn(**fields, **rheology) for fn in fns)
+        # Constitutive power on the FIXED reference thickness H; the nonlinear
+        # (n,m) term plus an alpha-weighted linear (1,1) regulariser.
+        rf = {"velocity": u, "membrane_stress": M, "basal_stress": τ,
+              "thickness": H, "surface": s}
+        L = viscous(**rf, **rheo(n, m)) + friction_p(**rf, **rheo(n, m))
+        L = L + α * (viscous(**rf, **rheo(Constant(1), Constant(1)))
+                     + friction_p(**rf, **rheo(Constant(1), Constant(1))))
+        # Momentum-balance constraint on the TRUE thickness.
+        bf = {"velocity": u, "membrane_stress": M, "basal_stress": τ,
+              "thickness": thickness, "surface": s}
+        L = L + balance(**bf, **rheo(n, m))
         if h_D is not None:
             roles = boundary_roles(config, mesh)
             L = L + downstream_terminus(u, thickness, h_D, roles["terminus"])
@@ -128,26 +145,45 @@ def momentum_forms(z, h, s, friction, fluidity, config, mesh, h_D=None,
     F = derivative(assemble_L(h), z)
     F_r = derivative(assemble_L(max_value(Constant(h_min), h)), z)
     J_r = derivative(F_r, z)
-    return F, J_r, n
+    return F, J_r, (n, m)
 
 
 def make_momentum_solver(z, h, s, friction, fluidity, config, mesh, u_inflow=None,
-                         h_D=None, h_min=1.0):
+                         h_D=None, h_min=1.0, use_bcs=False):
     r"""Configured dual momentum solver plus its continuation callable.
 
-    Returns ``(solver, n, solve_with_continuation)``. The flow-law exponent is
-    ramped 1 -> 3 to globalize the nonlinear solve, as in the rainier demo. The
-    inflow velocity is held Dirichlet on the velocity subspace when given.
+    Returns ``(solver, (n, m), solve_with_continuation)``. The flow-law and
+    sliding exponents are ramped 1 -> 3 together to globalize the nonlinear
+    solve, as in the icepack2 MISMIP setup.
+
+    **Boundary conditions.** By default no Dirichlet velocity BC is imposed:
+    basal friction anchors the velocity field, so the momentum balance is
+    well-posed without one (there is no rigid-translation null space over
+    grounded ice), and - crucially - this is the only form tlm_adjoint can tape.
+    A Dirichlet BC on any subspace of the mixed function makes tlm_adjoint's
+    patched solver raise "incompatible FunctionSpace", so ``use_bcs=True``
+    (inflow velocity + free-slip side walls) is available only for non-taped
+    forward experiments. Inflow is otherwise carried by the mass balance's
+    ``thickness_inflow``.
     """
-    F, J_r, n = momentum_forms(
+    F, J_r, (n, m) = momentum_forms(
         z, h, s, friction, fluidity, config, mesh, h_D=h_D, h_min=h_min
     )
-    inflow = boundary_roles(config, mesh)["inflow"]
     bcs = None
-    if u_inflow is not None and inflow:
-        V = z.function_space().sub(0).collapse()
-        u_bc = firedrake.Function(V).interpolate(u_inflow)  # match CG1 element
-        bcs = firedrake.DirichletBC(z.function_space().sub(0), u_bc, inflow)
+    if use_bcs:
+        roles = boundary_roles(config, mesh)
+        inflow, side_walls = roles["inflow"], roles["side_wall"]
+        bcs = []
+        if u_inflow is not None and inflow:
+            if isinstance(u_inflow, firedrake.Function):
+                V = z.function_space().sub(0).collapse()
+                u_inflow = firedrake.Function(V).interpolate(u_inflow)
+            bcs.append(firedrake.DirichletBC(z.function_space().sub(0), u_inflow, inflow))
+        if side_walls:
+            bcs.append(
+                firedrake.DirichletBC(z.function_space().sub(0).sub(1), 0, side_walls)
+            )
+        bcs = bcs or None
     qdegree = max(8, glen_flow_law)
     problem = firedrake.NonlinearVariationalProblem(
         F, z, J=J_r, bcs=bcs,
@@ -158,26 +194,35 @@ def make_momentum_solver(z, h, s, friction, fluidity, config, mesh, u_inflow=Non
     )
 
     def solve(steps=5):
-        for exponent in np.linspace(1.0, glen_flow_law, steps):
-            n.assign(exponent)
+        for r in np.linspace(0.0, 1.0, steps):
+            n.assign((1 - r) + r * glen_flow_law)
+            m.assign((1 - r) + r * m_slide)
             solver.solve()
 
-    return solver, n, solve
+    return solver, (n, m), solve
 
 
 def solve_momentum(mesh, h, s, friction, fluidity, config, u_init=None,
-                   u_inflow=None, h_D=None, h_min=1.0, steps=5):
+                   u_inflow=None, h_D=None, h_min=1.0, steps=5, use_bcs=False):
     r"""Diagnostic dual-form velocity solve. Returns the mixed function ``z``.
 
     The velocity is ``z.subfunctions[0]``; ``firedrake.split(z)[0]`` inside forms.
+    BC-free by default (friction-anchored, taping-safe); see
+    :func:`make_momentum_solver` for ``use_bcs``.
     """
     Z = mixed_space(mesh)
     z = firedrake.Function(Z)
     if u_init is not None:
-        z.sub(0).interpolate(u_init)  # interpolate across the CG2 -> CG1 element
+        # Set the initial guess via raw DOF data, not interpolate-into-alias:
+        # z.sub(0) is an alias of the mixed function and tlm_adjoint rejects
+        # interpolating into it ("Solution cannot be an alias"). The initial
+        # guess carries no control dependence, so a plain data copy is correct.
+        V = Z.sub(0).collapse()
+        u_cg1 = firedrake.Function(V).interpolate(u_init)
+        z.subfunctions[0].dat.data[:] = u_cg1.dat.data_ro
     _, _, solve = make_momentum_solver(
         z, h, s, friction, fluidity, config, mesh,
-        u_inflow=u_inflow, h_D=h_D, h_min=h_min,
+        u_inflow=u_inflow, h_D=h_D, h_min=h_min, use_bcs=use_bcs,
     )
     solve(steps=steps)
     return z
