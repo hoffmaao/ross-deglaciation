@@ -4,9 +4,11 @@ Standard SSA (icepack) is ill-posed as the thickness goes to zero, so a
 retreating terminus blows the solver up. icepack2's **dual form** carries the
 membrane stress ``M`` and basal stress ``tau`` as explicit unknowns alongside
 the velocity ``u`` and stays solvable at ``h = 0`` - so deglaciation resolves
-self-consistently on a fixed mesh, no remeshing. Built from the icepack2
-``rainier`` (dual momentum) and ``frontal-ablation`` (variational-inequality
-mass balance) recipes, keeping the ross-deglaciation problem unchanged: an outlet
+self-consistently on a fixed mesh, no remeshing. The momentum solve follows the
+icepack2 MISMIP recipe (``test/mismip_test.py``: linear regularization, fixed
+reference thickness, joint exponent ramp - see :func:`momentum_forms`); the
+planned mass balance follows the ``frontal-ablation`` (variational-inequality)
+recipe. The ross-deglaciation problem is unchanged: an outlet
 glacier with an inflow boundary and a downstream terminus driven by the Stage 2
 control ``s_D(t)`` through ``h_D = s_D - bed``.
 
