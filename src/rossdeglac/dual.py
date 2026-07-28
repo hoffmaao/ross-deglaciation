@@ -35,6 +35,7 @@ from firedrake import (
     derivative,
     ds,
     inner,
+    max_value,
 )
 
 import irksome
@@ -51,10 +52,17 @@ from icepack2.constants import (
 from .config import DomainConfig
 from .meshing import boundary_roles
 
-#: Reference stress for the characteristic-scale rheology, MPa. Reserved for
-#: the dual-native friction parameterization ``K = u_c / tau_c^m`` (the planned
-#: rainier-scale ``K ~ 1e5`` synthetic truth).
+#: Reference stress of the composite flow law, MPa. Sets the scale of the
+#: linear branch's coefficients ``A_lin = A*tau_c^(n-1)``, ``K_lin = K*tau_c^(m-1)``
+#: (see :func:`momentum_forms`). Also the scale for the dual-native friction
+#: parameterization ``K = u_c / tau_c^m``.
 TAU_C = 0.1
+
+#: Weight of the composite flow law's linear branch relative to the Glen branch.
+ALPHA = 1e-2
+
+#: Fixed reference thickness carrying the linear viscous regulariser, m.
+H_REF = 100.0
 
 MOMENTUM_SOLVER_PARAMETERS = {
     "snes_type": "newtonls",
@@ -97,7 +105,7 @@ def downstream_terminus(u, h, h_D, terminus_ids):
 
 
 def momentum_forms(z, h, s, friction, fluidity, config, mesh, h_D=None,
-                   alpha=1e-2, H_ref=100.0):
+                   alpha=ALPHA, H_ref=H_REF):
     r"""Return ``(F, J, (n, m))`` for the composite-rheology dual momentum balance.
 
     Composite flow law (icepack2 ``composite_rheology_test`` /
@@ -114,6 +122,20 @@ def momentum_forms(z, h, s, friction, fluidity, config, mesh, h_D=None,
     * both linear terms take physically-scaled coefficients
       ``A_lin = A*tau_c^(n-1)``, ``K_lin = K*tau_c^(m-1)`` so the linear and
       nonlinear branches agree at the reference stress ``tau_c``, up to ``alpha``.
+
+    Because the two viscous branches carry different thicknesses, the linear
+    regulariser's weight relative to Glen is effectively ``alpha*H_ref/h``, not
+    ``alpha``: stationarity in ``M`` gives
+    ``eps(u) = A*M_2^((n-1)/2)*P(M) + (alpha*H_ref/h)*A_lin*P(M)``. The
+    regulariser is therefore negligible in thick ice, comparable to Glen where
+    ``h ~ alpha*H_ref``, and dominant as ``h -> 0`` - it softens the effective
+    rheology in ice thinner than ``H_ref``, which is exactly the mechanism that
+    holds the Jacobian up at the margins and the terminus.
+
+    The thickness entering the Glen viscous term is floored at zero so that its
+    Hessian contribution stays positive-semidefinite for a thickness of any
+    sign; a transient mass balance without a variational-inequality bound can
+    undershoot to small negative ``h``, and the term is identical for ``h >= 0``.
 
     ``n`` and ``m`` are returned so the caller can ramp them 1 -> 3 together.
     """
@@ -134,9 +156,16 @@ def momentum_forms(z, h, s, friction, fluidity, config, mesh, h_D=None,
 
     fields = {"velocity": u, "membrane_stress": M, "basal_stress": τ, "surface": s}
 
-    # Glen (nonlinear) viscous + friction on the TRUE thickness.
+    # Glen (nonlinear) branch: the viscous term carries the TRUE thickness (so it
+    # vanishes as h -> 0), floored at zero to keep its Hessian positive
+    # semidefinite. friction_power is K/(m+1)*|tau|^(m+1) - thickness-free, so
+    # only the viscous term is thickness-weighted. Masking basal traction under
+    # floating or absent ice (momentum_balance's `floating` kwarg) is planned
+    # with the transient / grounding-line treatment.
+    h_visc = max_value(Constant(0.0), h)
     L = (
-        viscous(**fields, thickness=h, flow_law_exponent=n, flow_law_coefficient=A)
+        viscous(**fields, thickness=h_visc, flow_law_exponent=n,
+                flow_law_coefficient=A)
         + friction_p(**fields, sliding_exponent=m, sliding_coefficient=K)
     )
     # Linear regulariser: viscous on the FIXED H_ref, friction thickness-free.
@@ -146,9 +175,9 @@ def momentum_forms(z, h, s, friction, fluidity, config, mesh, h_D=None,
         + friction_p(**fields, sliding_exponent=Constant(1),
                      sliding_coefficient=K_lin)
     )
-    # Momentum-balance constraint on the TRUE thickness.
-    L = L + balance(**fields, thickness=h, flow_law_exponent=n,
-                    flow_law_coefficient=A, sliding_exponent=m, sliding_coefficient=K)
+    # Momentum-balance constraint on the TRUE (unfloored) thickness: it is
+    # linear in h, so there is no definiteness issue to guard against.
+    L = L + balance(**fields, thickness=h)
     if h_D is not None:
         roles = boundary_roles(config, mesh)
         L = L + downstream_terminus(u, h, h_D, roles["terminus"])
@@ -159,7 +188,7 @@ def momentum_forms(z, h, s, friction, fluidity, config, mesh, h_D=None,
 
 
 def make_momentum_solver(z, h, s, friction, fluidity, config, mesh, u_inflow=None,
-                         h_D=None, alpha=1e-2, H_ref=100.0,
+                         h_D=None, alpha=ALPHA, H_ref=H_REF,
                          use_bcs=False):
     r"""Configured dual momentum solver plus its continuation callable.
 
@@ -225,7 +254,7 @@ def make_momentum_solver(z, h, s, friction, fluidity, config, mesh, u_inflow=Non
 
 
 def solve_momentum(mesh, h, s, friction, fluidity, config, u_init=None,
-                   u_inflow=None, h_D=None, alpha=1e-2, H_ref=100.0,
+                   u_inflow=None, h_D=None, alpha=ALPHA, H_ref=H_REF,
                    steps=5, use_bcs=False):
     r"""Diagnostic dual-form velocity solve. Returns the mixed function ``z``.
 
