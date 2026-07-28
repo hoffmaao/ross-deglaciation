@@ -89,8 +89,9 @@ class SyntheticGeometry:
     #: Mean radius of a sticky spot; each spot's radius is drawn in
     #: ``[0.6, 1.4]`` times this.
     sticky_radius: float = 12e3
-    #: Keep-out margin from the domain edges for spot centers; defaults to one
-    #: mean radius so spots are not clipped at the boundary.
+    #: Light keep-out margin from the domain edges for spot *centers*; defaults
+    #: to one mean radius. Spots may still partially overlap the boundary, which
+    #: is allowed - this only stops centers from landing on the edge.
     sticky_margin: typing.Optional[float] = None
     #: Explicit ``(x, y)`` spot centers overriding the random layout, if given.
     sticky_centers: typing.Optional[list] = None
@@ -119,11 +120,23 @@ class SyntheticGeometry:
         ``sticky_seed``, so the synthetic "truth" is fixed for a given config.
         Passing ``sticky_centers`` (explicit ``(x, y)`` pairs) overrides the
         random layout.
+
+        ``sticky_margin`` keeps spot *centers* off the domain edges; it is not a
+        no-clipping guarantee. A spot whose drawn radius exceeds the margin still
+        overlaps the boundary, which is allowed here.
         """
         if self.sticky_centers is not None:
-            return [(float(cx), float(cy), self.sticky_amplitude, self.sticky_radius)
-                    for cx, cy in self.sticky_centers]
+            return [
+                (cx, cy, self.sticky_amplitude, self.sticky_radius)
+                for cx, cy in self._validated_centers()
+            ]
         margin = self.sticky_margin if self.sticky_margin is not None else self.sticky_radius
+        if margin >= self.Lx / 2 or margin >= self.Ly / 2:
+            raise ValueError(
+                f"sticky spot keep-out margin {margin} leaves no interior in a "
+                f"{self.Lx} x {self.Ly} domain; it must be smaller than half of "
+                "each side length"
+            )
         rng = np.random.RandomState(self.sticky_seed)
         bumps = []
         for _ in range(self.sticky_count):
@@ -133,6 +146,27 @@ class SyntheticGeometry:
             rad = self.sticky_radius * rng.uniform(0.6, 1.4)
             bumps.append((cx, cy, amp, rad))
         return bumps
+
+    def _validated_centers(self) -> list:
+        r"""``sticky_centers`` as ``(x, y)`` floats inside the domain."""
+        form = (
+            "sticky_centers must be a sequence of (x, y) pairs, e.g. "
+            "[[50e3, 20e3], [95e3, 12e3]]"
+        )
+        centers = []
+        for entry in self.sticky_centers:
+            if isinstance(entry, (str, bytes)) or not hasattr(entry, "__len__"):
+                raise ValueError(f"{form}; got the entry {entry!r}")
+            if len(entry) != 2:
+                raise ValueError(f"{form}; got the {len(entry)}-element entry {entry!r}")
+            cx, cy = (float(component) for component in entry)
+            if not (0.0 <= cx <= self.Lx and 0.0 <= cy <= self.Ly):
+                raise ValueError(
+                    f"sticky spot center {(cx, cy)} lies outside the "
+                    f"[0, {self.Lx}] x [0, {self.Ly}] domain"
+                )
+            centers.append((cx, cy))
+        return centers
 
 
 def build_synthetic_mesh(config: DomainConfig):
@@ -164,18 +198,23 @@ def bed_elevation(mesh, geometry: SyntheticGeometry, Q):
 
 
 def sticky_spots(mesh, geometry: SyntheticGeometry):
-    r"""Multiplicative perturbation to the background friction, >= 1.
+    r"""Multiplicative perturbation to the background friction, unit mean.
 
     A sum of randomly placed Gaussian bumps (see
-    :meth:`SyntheticGeometry.sticky_bumps`); each bump only raises the drag, so
-    the field stays at or above the uniform background.
+    :meth:`SyntheticGeometry.sticky_bumps`), normalized to a domain mean of
+    exactly one. It perturbs the background friction rather than rescaling it:
+    bump centers are stickier than the background and the gaps between bumps
+    slightly more slippery, so the mean drag - and with it the target speed the
+    background was calibrated against - is preserved however many bumps overlap.
     """
     x, y = firedrake.SpatialCoordinate(mesh)
     expr = Constant(1.0)
     for cx, cy, amp, rad in geometry.sticky_bumps():
         r2 = (x - cx) ** 2 + (y - cy) ** 2
         expr = expr + amp * exp(-r2 / rad**2)
-    return expr
+    area = firedrake.assemble(Constant(1.0) * firedrake.dx(mesh))
+    mean = firedrake.assemble(expr * firedrake.dx(mesh)) / area
+    return expr / Constant(mean)
 
 
 def target_speed(mesh, geometry: SyntheticGeometry):
