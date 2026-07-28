@@ -22,6 +22,7 @@ problem the paleo constraints exist to solve.
 """
 
 import dataclasses
+import typing
 
 import numpy as np
 
@@ -78,12 +79,21 @@ class SyntheticGeometry:
     balance_fraction: float = 0.95
     #: Floor on the flotation ramp when constructing the true friction.
     ramp_floor: float = 0.05
-    #: Fractional amplitude of the sticky spots in the true friction field.
+    #: Number of Gaussian sticky spots in the true friction field.
+    sticky_count: int = 8
+    #: RNG seed for the random sticky-spot layout (reproducible truth).
+    sticky_seed: int = 0
+    #: Mean fractional amplitude of a sticky spot; each spot's amplitude is
+    #: drawn in ``[0.5, 1.5]`` times this.
     sticky_amplitude: float = 0.6
-    #: Along-flow positions of sticky spots.
-    sticky_centers: tuple = (50e3, 95e3)
-    #: Radius of the sticky spots.
-    sticky_radius: float = 15e3
+    #: Mean radius of a sticky spot; each spot's radius is drawn in
+    #: ``[0.6, 1.4]`` times this.
+    sticky_radius: float = 12e3
+    #: Keep-out margin from the domain edges for spot centers; defaults to one
+    #: mean radius so spots are not clipped at the boundary.
+    sticky_margin: typing.Optional[float] = None
+    #: Explicit ``(x, y)`` spot centers overriding the random layout, if given.
+    sticky_centers: typing.Optional[list] = None
 
     #: Depth-averaged ice temperature, Kelvin.
     temperature: float = 260.0
@@ -99,6 +109,30 @@ class SyntheticGeometry:
         if unknown:
             raise ValueError(f"unknown [geometry] keys: {sorted(unknown)}")
         return SyntheticGeometry(**config.geometry)
+
+    def sticky_bumps(self) -> list:
+        r"""``(x, y, amplitude, radius)`` for each sticky spot.
+
+        Random by default - ``sticky_count`` spots placed uniformly over the
+        domain interior with per-spot amplitude and radius jittered around the
+        configured means - but reproducible: the layout is a pure function of
+        ``sticky_seed``, so the synthetic "truth" is fixed for a given config.
+        Passing ``sticky_centers`` (explicit ``(x, y)`` pairs) overrides the
+        random layout.
+        """
+        if self.sticky_centers is not None:
+            return [(float(cx), float(cy), self.sticky_amplitude, self.sticky_radius)
+                    for cx, cy in self.sticky_centers]
+        margin = self.sticky_margin if self.sticky_margin is not None else self.sticky_radius
+        rng = np.random.RandomState(self.sticky_seed)
+        bumps = []
+        for _ in range(self.sticky_count):
+            cx = rng.uniform(margin, self.Lx - margin)
+            cy = rng.uniform(margin, self.Ly - margin)
+            amp = self.sticky_amplitude * rng.uniform(0.5, 1.5)
+            rad = self.sticky_radius * rng.uniform(0.6, 1.4)
+            bumps.append((cx, cy, amp, rad))
+        return bumps
 
 
 def build_synthetic_mesh(config: DomainConfig):
@@ -130,12 +164,17 @@ def bed_elevation(mesh, geometry: SyntheticGeometry, Q):
 
 
 def sticky_spots(mesh, geometry: SyntheticGeometry):
-    r"""Multiplicative perturbation to the background friction, >= 1."""
+    r"""Multiplicative perturbation to the background friction, >= 1.
+
+    A sum of randomly placed Gaussian bumps (see
+    :meth:`SyntheticGeometry.sticky_bumps`); each bump only raises the drag, so
+    the field stays at or above the uniform background.
+    """
     x, y = firedrake.SpatialCoordinate(mesh)
     expr = Constant(1.0)
-    for center in geometry.sticky_centers:
-        r2 = (x - center) ** 2 + (y - geometry.Ly / 2) ** 2
-        expr = expr + geometry.sticky_amplitude * exp(-r2 / geometry.sticky_radius**2)
+    for cx, cy, amp, rad in geometry.sticky_bumps():
+        r2 = (x - cx) ** 2 + (y - cy) ** 2
+        expr = expr + amp * exp(-r2 / rad**2)
     return expr
 
 
