@@ -83,11 +83,13 @@ class SyntheticGeometry:
     sticky_count: int = 8
     #: RNG seed for the random sticky-spot layout (reproducible truth).
     sticky_seed: int = 0
-    #: Mean fractional amplitude of a sticky spot; each spot's amplitude is
-    #: drawn in ``[0.5, 1.5]`` times this.
+    #: Mean fractional amplitude of a sticky spot; in the random layout each
+    #: spot's amplitude is drawn in ``[0.5, 1.5]`` times this, and under
+    #: ``sticky_centers`` every spot takes it as-is.
     sticky_amplitude: float = 0.6
-    #: Mean radius of a sticky spot; each spot's radius is drawn in
-    #: ``[0.6, 1.4]`` times this.
+    #: Mean radius of a sticky spot; in the random layout each spot's radius is
+    #: drawn in ``[0.6, 1.4]`` times this, and under ``sticky_centers`` every
+    #: spot takes it as-is.
     sticky_radius: float = 12e3
     #: Light keep-out margin from the domain edges for spot *centers*; defaults
     #: to one mean radius. Spots may still partially overlap the boundary, which
@@ -230,9 +232,10 @@ def true_friction(mesh, geometry: SyntheticGeometry, Q):
 
     Built the way the icepack synthetic-ice-stream demo builds one: choose the
     fraction of driving stress that basal drag should carry, and invert the
-    Weertman law for the coefficient that gives a target speed. Sticky spots are
-    then imposed on top, so the field has structure at a length scale the
-    inversion should be able to resolve but did not put there itself.
+    Weertman law for the coefficient that gives a target speed. A field of
+    sticky spots is then multiplied in (see :func:`sticky_spots`), so the truth
+    has structure at a length scale the inversion should be able to resolve but
+    did not put there itself.
 
     Deriving the friction from the geometry - rather than picking an absolute
     number - keeps velocities physically sensible when the geometry is retuned.
