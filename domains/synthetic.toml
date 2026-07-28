@@ -35,7 +35,7 @@ wall_height = 400.0
 wall_exponent = 4.0
 
 # The surface is prescribed and thickness follows from the bed. Prescribing
-# thickness instead would put the surface 800 m higher over the trough walls
+# thickness instead would put the surface 400 m higher over the trough walls
 # than mid-channel, which blows the model up on the first step.
 surface_inland = 2100.0
 surface_front = 500.0
