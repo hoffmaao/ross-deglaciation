@@ -4,10 +4,12 @@ Standard SSA (icepack) is ill-posed as the thickness goes to zero, so a
 retreating terminus blows the solver up. icepack2's **dual form** carries the
 membrane stress ``M`` and basal stress ``tau`` as explicit unknowns alongside
 the velocity ``u`` and stays solvable at ``h = 0`` - so deglaciation resolves
-self-consistently on a fixed mesh, no remeshing. The momentum solve follows the
-icepack2 MISMIP recipe (``test/mismip_test.py``: linear regularization, fixed
-reference thickness, joint exponent ramp - see :func:`momentum_forms`); the
-planned mass balance follows the ``frontal-ablation`` (variational-inequality)
+self-consistently on a fixed mesh, no remeshing. The momentum solve uses the
+**composite flow law** (icepack2 ``composite_rheology_test`` / ismip7
+``COMPOSITE_RHEOLOGY.md``): a Glen (n) term plus a linear (n=1) regulariser on a
+fixed reference thickness keeps the Jacobian invertible where the ice thins to
+zero at the laterally-confining margins and terminus (see :func:`momentum_forms`).
+The planned mass balance follows the ``frontal-ablation`` (variational-inequality)
 recipe. The ross-deglaciation problem is unchanged: an outlet
 glacier with an inflow boundary and a downstream terminus driven by the Stage 2
 control ``s_D(t)`` through ``h_D = s_D - bed``.
@@ -33,7 +35,6 @@ from firedrake import (
     derivative,
     ds,
     inner,
-    max_value,
 )
 
 import irksome
@@ -96,19 +97,23 @@ def downstream_terminus(u, h, h_D, terminus_ids):
 
 
 def momentum_forms(z, h, s, friction, fluidity, config, mesh, h_D=None,
-                   h_min=1.0, alpha=1e-4, H_ref=None):
-    r"""Return ``(F, J_r, (n, m))`` for the regularized dual momentum balance.
+                   alpha=1e-2, H_ref=100.0):
+    r"""Return ``(F, J, (n, m))`` for the composite-rheology dual momentum balance.
 
-    Follows the icepack2 MISMIP recipe, which is far more robust than the bare
-    minimization form once boundary conditions are imposed:
+    Composite flow law (icepack2 ``composite_rheology_test`` /
+    ismip7 ``COMPOSITE_RHEOLOGY.md``): the action sums a Glen (n) term and a
+    linear (n=1) term for both viscous and friction dissipation. This is what
+    keeps the SSA Jacobian invertible as the ice thins to nothing at the
+    laterally-confining margins and the terminus:
 
-    * a **linear (n=m=1) regularization** term scaled by ``alpha`` is added to
-      the cubic constitutive relations, so the degenerate zero-strain-rate /
-      zero-stress Jacobian stays invertible;
-    * the constitutive (viscous / friction) power uses a **fixed reference
-      thickness** ``H_ref`` instead of the evolving ``h``, decoupling the
-      rheology conditioning from thin ice - only the momentum-balance constraint
-      sees the true ``h``.
+    * the **Glen** viscous term uses the **true thickness** ``h``, so it
+      correctly vanishes as ``h -> 0`` (no viscous resistance in absent ice);
+    * the **linear** viscous regulariser uses a small **fixed reference
+      thickness** ``H_ref`` (100 m), so it does NOT vanish - a positive-definite
+      quadratic in ``M`` that holds the Jacobian up where ``h = 0``;
+    * both linear terms take physically-scaled coefficients
+      ``A_lin = A*tau_c^(n-1)``, ``K_lin = K*tau_c^(m-1)`` so the linear and
+      nonlinear branches agree at the reference stress ``tau_c``, up to ``alpha``.
 
     ``n`` and ``m`` are returned so the caller can ramp them 1 -> 3 together.
     """
@@ -116,9 +121,9 @@ def momentum_forms(z, h, s, friction, fluidity, config, mesh, h_D=None,
     m = Constant(m_slide)
     A = fluidity
     K = sliding_coefficient(friction)
-    if H_ref is None:
-        H_ref = float(firedrake.assemble(h * firedrake.dx) /
-                      firedrake.assemble(Constant(1.0) * firedrake.dx(mesh)))
+    τ_c = Constant(TAU_C)
+    A_lin = A * τ_c ** (glen_flow_law - 1)
+    K_lin = K * τ_c ** (m_slide - 1)
     H = Constant(H_ref)
     α = Constant(alpha)
 
@@ -127,35 +132,34 @@ def momentum_forms(z, h, s, friction, fluidity, config, mesh, h_D=None,
     friction_p = model.minimization.friction_power
     balance = model.minimization.momentum_balance
 
-    def rheo(nn, mm):
-        return {"flow_law_exponent": nn, "flow_law_coefficient": A,
-                "sliding_exponent": mm, "sliding_coefficient": K}
+    fields = {"velocity": u, "membrane_stress": M, "basal_stress": τ, "surface": s}
 
-    def assemble_L(thickness):
-        # Constitutive power on the FIXED reference thickness H; the nonlinear
-        # (n,m) term plus an alpha-weighted linear (1,1) regulariser.
-        rf = {"velocity": u, "membrane_stress": M, "basal_stress": τ,
-              "thickness": H, "surface": s}
-        L = viscous(**rf, **rheo(n, m)) + friction_p(**rf, **rheo(n, m))
-        L = L + α * (viscous(**rf, **rheo(Constant(1), Constant(1)))
-                     + friction_p(**rf, **rheo(Constant(1), Constant(1))))
-        # Momentum-balance constraint on the TRUE thickness.
-        bf = {"velocity": u, "membrane_stress": M, "basal_stress": τ,
-              "thickness": thickness, "surface": s}
-        L = L + balance(**bf, **rheo(n, m))
-        if h_D is not None:
-            roles = boundary_roles(config, mesh)
-            L = L + downstream_terminus(u, thickness, h_D, roles["terminus"])
-        return L
+    # Glen (nonlinear) viscous + friction on the TRUE thickness.
+    L = (
+        viscous(**fields, thickness=h, flow_law_exponent=n, flow_law_coefficient=A)
+        + friction_p(**fields, sliding_exponent=m, sliding_coefficient=K)
+    )
+    # Linear regulariser: viscous on the FIXED H_ref, friction thickness-free.
+    L = L + α * (
+        viscous(**fields, thickness=H, flow_law_exponent=Constant(1),
+                flow_law_coefficient=A_lin)
+        + friction_p(**fields, sliding_exponent=Constant(1),
+                     sliding_coefficient=K_lin)
+    )
+    # Momentum-balance constraint on the TRUE thickness.
+    L = L + balance(**fields, thickness=h, flow_law_exponent=n,
+                    flow_law_coefficient=A, sliding_exponent=m, sliding_coefficient=K)
+    if h_D is not None:
+        roles = boundary_roles(config, mesh)
+        L = L + downstream_terminus(u, h, h_D, roles["terminus"])
 
-    F = derivative(assemble_L(h), z)
-    F_r = derivative(assemble_L(max_value(Constant(h_min), h)), z)
-    J_r = derivative(F_r, z)
-    return F, J_r, (n, m)
+    F = derivative(L, z)
+    J = derivative(F, z)
+    return F, J, (n, m)
 
 
 def make_momentum_solver(z, h, s, friction, fluidity, config, mesh, u_inflow=None,
-                         h_D=None, h_min=1.0, alpha=1e-4, H_ref=None,
+                         h_D=None, alpha=1e-2, H_ref=100.0,
                          use_bcs=False):
     r"""Configured dual momentum solver plus its continuation callable.
 
@@ -173,8 +177,8 @@ def make_momentum_solver(z, h, s, friction, fluidity, config, mesh, u_inflow=Non
     forward experiments. Inflow is otherwise carried by the mass balance's
     ``thickness_inflow``.
     """
-    F, J_r, (n, m) = momentum_forms(
-        z, h, s, friction, fluidity, config, mesh, h_D=h_D, h_min=h_min,
+    F, J, (n, m) = momentum_forms(
+        z, h, s, friction, fluidity, config, mesh, h_D=h_D,
         alpha=alpha, H_ref=H_ref,
     )
     bcs = None
@@ -201,7 +205,7 @@ def make_momentum_solver(z, h, s, friction, fluidity, config, mesh, u_inflow=Non
         bcs = bcs or None
     qdegree = max(8, glen_flow_law)
     problem = firedrake.NonlinearVariationalProblem(
-        F, z, J=J_r, bcs=bcs,
+        F, z, J=J, bcs=bcs,
         form_compiler_parameters={"quadrature_degree": qdegree},
     )
     solver = firedrake.NonlinearVariationalSolver(
@@ -221,7 +225,7 @@ def make_momentum_solver(z, h, s, friction, fluidity, config, mesh, u_inflow=Non
 
 
 def solve_momentum(mesh, h, s, friction, fluidity, config, u_init=None,
-                   u_inflow=None, h_D=None, h_min=1.0, alpha=1e-4, H_ref=None,
+                   u_inflow=None, h_D=None, alpha=1e-2, H_ref=100.0,
                    steps=5, use_bcs=False):
     r"""Diagnostic dual-form velocity solve. Returns the mixed function ``z``.
 
@@ -241,7 +245,7 @@ def solve_momentum(mesh, h, s, friction, fluidity, config, u_init=None,
         z.subfunctions[0].dat.data[:] = u_cg1.dat.data_ro
     _, _, solve = make_momentum_solver(
         z, h, s, friction, fluidity, config, mesh,
-        u_inflow=u_inflow, h_D=h_D, h_min=h_min, alpha=alpha, H_ref=H_ref,
+        u_inflow=u_inflow, h_D=h_D, alpha=alpha, H_ref=H_ref,
         use_bcs=use_bcs,
     )
     solve(steps=steps)
