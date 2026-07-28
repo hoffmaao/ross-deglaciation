@@ -32,10 +32,14 @@ import firedrake
 from firedrake import (
     Constant,
     FacetNormal,
+    conditional,
     derivative,
     ds,
+    dx,
+    eq,
     inner,
     max_value,
+    tr,
 )
 
 import irksome
@@ -64,6 +68,10 @@ ALPHA = 1e-2
 #: Fixed reference thickness carrying the linear viscous regulariser, m.
 H_REF = 100.0
 
+#: Membrane-stress floor of the Glen viscous branch, MPa. See
+#: :func:`glen_viscous_power`; ``1e-6`` of the reference stress ``TAU_C``.
+M_EPS = 1e-7
+
 MOMENTUM_SOLVER_PARAMETERS = {
     "snes_type": "newtonls",
     "snes_max_it": 200,
@@ -87,6 +95,36 @@ def mixed_space(mesh):
 def sliding_coefficient(friction):
     r"""Dual sliding coefficient ``K = C^{-m}`` from the Weertman coefficient ``C``."""
     return friction ** (-m_slide)
+
+
+def glen_viscous_power(M, thickness, fluidity, exponent, mesh, eps=M_EPS):
+    r"""icepack2's ``viscous_power`` with the Glen branch's stress floored.
+
+    Identical to ``icepack2.model.minimization.viscous_power`` except that the
+    effective stress ``M_2`` entering the ``n != 1`` power is offset by
+    ``eps**2``. The offset is what keeps the momentum Jacobian finite where the
+    membrane stress is *exactly* zero, which happens in any cell that is
+    entirely ice-free: there the momentum balance's driving term ``h eps(u)``
+    vanishes identically, so M-stationarity reduces to
+    ``alpha H_ref A_lin P(M) = 0`` and the DG0 membrane stress is exactly ``0``.
+
+    The Glen viscous Hessian carries ``M_2**((n - 3) / 2) dM_2 (x) dM_2``. Its
+    analytic limit at ``M = 0`` is finite (zero, for ``n > 1``), but in floating
+    point it evaluates as ``inf * 0 * 0 = NaN`` at every non-integer exponent of
+    the 1 -> 3 continuation ramp, so the factorization fails. Note this is a
+    property of the *stress* power alone - no floor on the thickness in front of
+    it can repair it, because ``h * NaN`` is still ``NaN``.
+
+    ``eps`` is 1e-6 of the reference stress ``TAU_C``, so the perturbation to
+    the constitutive relation at any resolvable stress is ~1e-12 relative.
+    """
+    d = mesh.geometric_dimension          # FD2026: attribute; FD<=2025: method
+    d = d() if callable(d) else d
+    M_2 = (inner(M, M) - tr(M) ** 2 / (d + 1)) / 2
+    M_n = conditional(
+        eq(exponent, 1), M_2, (M_2 + Constant(eps**2)) ** ((exponent + 1) / 2)
+    )
+    return 2 * thickness * fluidity / (exponent + 1) * M_n * dx
 
 
 def downstream_terminus(u, h, h_D, terminus_ids):
@@ -136,6 +174,10 @@ def momentum_forms(z, h, s, friction, fluidity, config, mesh, h_D=None,
     Hessian contribution stays positive-semidefinite for a thickness of any
     sign; a transient mass balance without a variational-inequality bound can
     undershoot to small negative ``h``, and the term is identical for ``h >= 0``.
+    Its effective stress is floored at :data:`M_EPS` (see
+    :func:`glen_viscous_power`), without which the Jacobian is ``NaN`` in cells
+    that are entirely ice-free - where ``M`` is exactly zero, because the
+    momentum balance's driving term ``h eps(u)`` vanishes identically.
 
     ``n`` and ``m`` are returned so the caller can ramp them 1 -> 3 together.
     """
@@ -158,14 +200,15 @@ def momentum_forms(z, h, s, friction, fluidity, config, mesh, h_D=None,
 
     # Glen (nonlinear) branch: the viscous term carries the TRUE thickness (so it
     # vanishes as h -> 0), floored at zero to keep its Hessian positive
-    # semidefinite. friction_power is K/(m+1)*|tau|^(m+1) - thickness-free, so
-    # only the viscous term is thickness-weighted. Masking basal traction under
-    # floating or absent ice (momentum_balance's `floating` kwarg) is planned
-    # with the transient / grounding-line treatment.
+    # semidefinite. Its effective stress is floored at M_EPS so the Hessian stays
+    # finite in cells that are entirely ice-free, where M is exactly zero (see
+    # `glen_viscous_power`). friction_power is K/(m+1)*|tau|^(m+1) -
+    # thickness-free, so only the viscous term is thickness-weighted. Masking
+    # basal traction under floating or absent ice (momentum_balance's `floating`
+    # kwarg) is planned with the transient / grounding-line treatment.
     h_visc = max_value(Constant(0.0), h)
     L = (
-        viscous(**fields, thickness=h_visc, flow_law_exponent=n,
-                flow_law_coefficient=A)
+        glen_viscous_power(M, h_visc, A, n, mesh)
         + friction_p(**fields, sliding_exponent=m, sliding_coefficient=K)
     )
     # Linear regulariser: viscous on the FIXED H_ref, friction thickness-free.
