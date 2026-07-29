@@ -22,6 +22,7 @@ problem the paleo constraints exist to solve.
 """
 
 import dataclasses
+import typing
 
 import numpy as np
 
@@ -78,12 +79,24 @@ class SyntheticGeometry:
     balance_fraction: float = 0.95
     #: Floor on the flotation ramp when constructing the true friction.
     ramp_floor: float = 0.05
-    #: Fractional amplitude of the sticky spots in the true friction field.
+    #: Number of Gaussian sticky spots in the true friction field.
+    sticky_count: int = 8
+    #: RNG seed for the random sticky-spot layout (reproducible truth).
+    sticky_seed: int = 0
+    #: Mean fractional amplitude of a sticky spot; in the random layout each
+    #: spot's amplitude is drawn in ``[0.5, 1.5]`` times this, and under
+    #: ``sticky_centers`` every spot takes it as-is.
     sticky_amplitude: float = 0.6
-    #: Along-flow positions of sticky spots.
-    sticky_centers: tuple = (50e3, 95e3)
-    #: Radius of the sticky spots.
-    sticky_radius: float = 15e3
+    #: Mean radius of a sticky spot; in the random layout each spot's radius is
+    #: drawn in ``[0.6, 1.4]`` times this, and under ``sticky_centers`` every
+    #: spot takes it as-is.
+    sticky_radius: float = 12e3
+    #: Light keep-out margin from the domain edges for spot *centers*; defaults
+    #: to one mean radius. Spots may still partially overlap the boundary, which
+    #: is allowed - this only stops centers from landing on the edge.
+    sticky_margin: typing.Optional[float] = None
+    #: Explicit ``(x, y)`` spot centers overriding the random layout, if given.
+    sticky_centers: typing.Optional[list] = None
 
     #: Depth-averaged ice temperature, Kelvin.
     temperature: float = 260.0
@@ -99,6 +112,63 @@ class SyntheticGeometry:
         if unknown:
             raise ValueError(f"unknown [geometry] keys: {sorted(unknown)}")
         return SyntheticGeometry(**config.geometry)
+
+    def sticky_bumps(self) -> list:
+        r"""``(x, y, amplitude, radius)`` for each sticky spot.
+
+        Random by default - ``sticky_count`` spots placed uniformly over the
+        domain interior with per-spot amplitude and radius jittered around the
+        configured means - but reproducible: the layout is a pure function of
+        ``sticky_seed``, so the synthetic "truth" is fixed for a given config.
+        Passing ``sticky_centers`` (explicit ``(x, y)`` pairs) overrides the
+        random layout.
+
+        ``sticky_margin`` keeps spot *centers* off the domain edges; it is not a
+        no-clipping guarantee. A spot whose drawn radius exceeds the margin still
+        overlaps the boundary, which is allowed here.
+        """
+        if self.sticky_centers is not None:
+            return [
+                (cx, cy, self.sticky_amplitude, self.sticky_radius)
+                for cx, cy in self._validated_centers()
+            ]
+        margin = self.sticky_margin if self.sticky_margin is not None else self.sticky_radius
+        if margin >= self.Lx / 2 or margin >= self.Ly / 2:
+            raise ValueError(
+                f"sticky spot keep-out margin {margin} leaves no interior in a "
+                f"{self.Lx} x {self.Ly} domain; it must be smaller than half of "
+                "each side length"
+            )
+        rng = np.random.RandomState(self.sticky_seed)
+        bumps = []
+        for _ in range(self.sticky_count):
+            cx = rng.uniform(margin, self.Lx - margin)
+            cy = rng.uniform(margin, self.Ly - margin)
+            amp = self.sticky_amplitude * rng.uniform(0.5, 1.5)
+            rad = self.sticky_radius * rng.uniform(0.6, 1.4)
+            bumps.append((cx, cy, amp, rad))
+        return bumps
+
+    def _validated_centers(self) -> list:
+        r"""``sticky_centers`` as ``(x, y)`` floats inside the domain."""
+        form = (
+            "sticky_centers must be a sequence of (x, y) pairs, e.g. "
+            "[[50e3, 20e3], [95e3, 12e3]]"
+        )
+        centers = []
+        for entry in self.sticky_centers:
+            if isinstance(entry, (str, bytes)) or not hasattr(entry, "__len__"):
+                raise ValueError(f"{form}; got the entry {entry!r}")
+            if len(entry) != 2:
+                raise ValueError(f"{form}; got the {len(entry)}-element entry {entry!r}")
+            cx, cy = (float(component) for component in entry)
+            if not (0.0 <= cx <= self.Lx and 0.0 <= cy <= self.Ly):
+                raise ValueError(
+                    f"sticky spot center {(cx, cy)} lies outside the "
+                    f"[0, {self.Lx}] x [0, {self.Ly}] domain"
+                )
+            centers.append((cx, cy))
+        return centers
 
 
 def build_synthetic_mesh(config: DomainConfig):
@@ -130,13 +200,23 @@ def bed_elevation(mesh, geometry: SyntheticGeometry, Q):
 
 
 def sticky_spots(mesh, geometry: SyntheticGeometry):
-    r"""Multiplicative perturbation to the background friction, >= 1."""
+    r"""Multiplicative perturbation to the background friction, unit mean.
+
+    A sum of randomly placed Gaussian bumps (see
+    :meth:`SyntheticGeometry.sticky_bumps`), normalized to a domain mean of
+    exactly one. It perturbs the background friction rather than rescaling it:
+    bump centers are stickier than the background and the gaps between bumps
+    slightly more slippery, so the mean drag - and with it the target speed the
+    background was calibrated against - is preserved however many bumps overlap.
+    """
     x, y = firedrake.SpatialCoordinate(mesh)
     expr = Constant(1.0)
-    for center in geometry.sticky_centers:
-        r2 = (x - center) ** 2 + (y - geometry.Ly / 2) ** 2
-        expr = expr + geometry.sticky_amplitude * exp(-r2 / geometry.sticky_radius**2)
-    return expr
+    for cx, cy, amp, rad in geometry.sticky_bumps():
+        r2 = (x - cx) ** 2 + (y - cy) ** 2
+        expr = expr + amp * exp(-r2 / rad**2)
+    area = firedrake.assemble(Constant(1.0) * firedrake.dx(mesh))
+    mean = firedrake.assemble(expr * firedrake.dx(mesh)) / area
+    return expr / Constant(mean)
 
 
 def target_speed(mesh, geometry: SyntheticGeometry):
@@ -152,9 +232,10 @@ def true_friction(mesh, geometry: SyntheticGeometry, Q):
 
     Built the way the icepack synthetic-ice-stream demo builds one: choose the
     fraction of driving stress that basal drag should carry, and invert the
-    Weertman law for the coefficient that gives a target speed. Sticky spots are
-    then imposed on top, so the field has structure at a length scale the
-    inversion should be able to resolve but did not put there itself.
+    Weertman law for the coefficient that gives a target speed. A field of
+    sticky spots is then multiplied in (see :func:`sticky_spots`), so the truth
+    has structure at a length scale the inversion should be able to resolve but
+    did not put there itself.
 
     Deriving the friction from the geometry - rather than picking an absolute
     number - keeps velocities physically sensible when the geometry is retuned.

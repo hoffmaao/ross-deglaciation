@@ -35,19 +35,21 @@ wall_height = 400.0
 wall_exponent = 4.0
 
 # The surface is prescribed and thickness follows from the bed. Prescribing
-# thickness instead would put the surface 800 m higher over the trough walls
+# thickness instead would put the surface 400 m higher over the trough walls
 # than mid-channel, which blows the model up on the first step.
 surface_inland = 2100.0
 surface_front = 500.0
 surface_exponent = 1.2
 min_thickness = 30.0
 
-# The truth we try to recover: a driving-stress balance plus two sticky spots.
+# The truth we try to recover: a driving-stress balance plus a field of
+# randomly placed Gaussian sticky spots (reproducible via sticky_seed).
 balance_fraction = 0.95
 ramp_floor = 0.05
+sticky_count = 12
+sticky_seed = 0
 sticky_amplitude = 0.6
-sticky_centers = [50e3, 95e3]
-sticky_radius = 15e3
+sticky_radius = 12e3
 
 temperature = 260.0
 velocity_inland = 20.0
