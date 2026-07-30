@@ -41,14 +41,23 @@ from .config import DomainConfig
 from .observations import Observations
 
 
+#: Geometry keys that only mean anything under one ``wall_profile``.
+_PROFILE_ONLY_KEYS = {
+    "confined": frozenset({"channel_half_width", "wall_scale"}),
+    "power": frozenset({"wall_exponent"}),
+}
+
+
 @dataclasses.dataclass(frozen=True)
 class SyntheticGeometry:
     r"""Knobs for the idealized trough. All lengths in meters."""
 
     Lx: float = 200e3
-    Ly: float = 40e3
+    #: Width chosen so the confining walls top out right at the domain edges -
+    #: a valley basin with no flat plateau flanks outside it.
+    Ly: float = 56e3
     nx: int = 100
-    ny: int = 24
+    ny: int = 32
 
     #: Bed elevation at the inflow boundary.
     bed_inland: float = 300.0
@@ -115,13 +124,47 @@ class SyntheticGeometry:
     #: Terminus speed used to scale the initial velocity guess.
     velocity_front: float = 800.0
 
+    def __post_init__(self):
+        if self.wall_profile not in _PROFILE_ONLY_KEYS:
+            raise ValueError(
+                f"unknown wall_profile {self.wall_profile!r}; "
+                f"expected one of {sorted(_PROFILE_ONLY_KEYS)}"
+            )
+        if self.wall_profile != "confined":
+            return
+        if self.channel_half_width + 2 * self.wall_scale > self.Ly / 2:
+            raise ValueError(
+                f"channel_half_width {self.channel_half_width} plus two wall "
+                f"scales (2 x {self.wall_scale}) exceeds the domain half-width "
+                f"{self.Ly / 2}, so the confining walls have no room to rise. "
+                "With channel_half_width >= Ly/2 both sigmoids stay on their "
+                "flat tails, the across-flow bed is effectively flat, and the "
+                "confinement silently disappears - the channel then flows like "
+                "an unconfined slab. Widen Ly or narrow channel_half_width."
+            )
+
     @staticmethod
     def from_config(config: DomainConfig) -> "SyntheticGeometry":
         fields = {f.name for f in dataclasses.fields(SyntheticGeometry)}
         unknown = set(config.geometry) - fields
         if unknown:
             raise ValueError(f"unknown [geometry] keys: {sorted(unknown)}")
-        return SyntheticGeometry(**config.geometry)
+        geometry = SyntheticGeometry(**config.geometry)
+        inapplicable = sorted(
+            (key, profile)
+            for profile, keys in _PROFILE_ONLY_KEYS.items()
+            if profile != geometry.wall_profile
+            for key in keys & set(config.geometry)
+        )
+        if inapplicable:
+            detail = ", ".join(
+                f"{key} (wall_profile {profile!r} only)" for key, profile in inapplicable
+            )
+            raise ValueError(
+                f"[geometry] keys set here do not apply under wall_profile "
+                f"{geometry.wall_profile!r} and would be silently ignored: {detail}"
+            )
+        return geometry
 
     def sticky_bumps(self) -> list:
         r"""``(x, y, amplitude, radius)`` for each sticky spot.
@@ -310,8 +353,8 @@ def initial_geometry(mesh, geometry: SyntheticGeometry, Q):
 
     The **surface** is prescribed as a function of along-flow distance only, and
     thickness follows from the bed. Real ice surfaces are smooth where the bed is
-    rough, and this trough has 800 m walls: prescribing thickness instead leaves
-    the surface 800 m higher at the margins than mid-channel, which produces an
+    rough, and this trough has 500 m walls: prescribing thickness instead leaves
+    the surface 500 m higher at the margins than mid-channel, which produces an
     enormous cross-flow driving stress and blows the model up on the first step.
 
     Flotation is then applied, which is what puts the grounding line somewhere

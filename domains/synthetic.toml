@@ -41,7 +41,7 @@ channel_half_width = 18e3
 wall_scale = 4e3
 
 # The surface is prescribed and thickness follows from the bed. Prescribing
-# thickness instead would put the surface 400 m higher over the trough walls
+# thickness instead would put the surface 500 m higher over the trough walls
 # than mid-channel, which blows the model up on the first step.
 surface_inland = 2100.0
 surface_front = 500.0
