@@ -12,7 +12,9 @@ towards a floating tongue:
 
 * along flow, a linear ramp from above sea level to well below it, plus a
   Gaussian **sill**;
-* across flow, a flat-bottomed trough with steep walls.
+* across flow, a flat-bottomed channel bounded by valley walls that top out at
+  the domain edges, so the **bed** confines the ice rather than a lateral
+  boundary condition (see :func:`bed_elevation`).
 
 The sill matters. It creates a local bed high where a grounding line can sit
 stably, with a retrograde section upstream of it where retreat runs away. Two
