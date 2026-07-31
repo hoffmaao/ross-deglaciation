@@ -15,9 +15,11 @@ side_wall_ids = [3, 4]
 
 [geometry]
 Lx = 200e3
-Ly = 40e3
+# Width chosen so the confining walls top out right at the domain edges - a
+# valley basin with no flat plateau flanks outside it.
+Ly = 56e3
 nx = 100
-ny = 24
+ny = 32
 
 # Along-flow bed: ramp from above sea level to deep below, plus a sill at
 # 130 km. The sill crest is a stable grounding-line position; upstream of it
@@ -28,14 +30,18 @@ sill_height = 250.0
 sill_center = 130e3
 sill_width = 30e3
 
-# Across-flow: flat-bottomed trough with moderate walls. Kept gentle so the
-# ice front carries substantial, fairly uniform thickness (not floored at the
-# margins), which the downstream-thickness control h_D needs to be well-posed.
-wall_height = 400.0
-wall_exponent = 4.0
+# Across-flow: MISMIP+-style topographic confinement - a flat channel floor
+# bounded by sigmoid walls. The bed itself confines the ice (it cannot flow up
+# over the walls), so the margins can thin to zero against rising topography
+# without a lateral boundary condition - which matters because a Dirichlet
+# side-wall BC cannot be taped by tlm_adjoint.
+wall_profile = "confined"
+wall_height = 500.0
+channel_half_width = 18e3
+wall_scale = 4e3
 
 # The surface is prescribed and thickness follows from the bed. Prescribing
-# thickness instead would put the surface 400 m higher over the trough walls
+# thickness instead would put the surface 500 m higher over the trough walls
 # than mid-channel, which blows the model up on the first step.
 surface_inland = 2100.0
 surface_front = 500.0

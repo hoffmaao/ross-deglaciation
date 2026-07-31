@@ -12,7 +12,9 @@ towards a floating tongue:
 
 * along flow, a linear ramp from above sea level to well below it, plus a
   Gaussian **sill**;
-* across flow, a flat-bottomed trough with steep walls.
+* across flow, a flat-bottomed channel bounded by valley walls that top out at
+  the domain edges, so the **bed** confines the ice rather than a lateral
+  boundary condition (see :func:`bed_elevation`).
 
 The sill matters. It creates a local bed high where a grounding line can sit
 stably, with a retrograde section upstream of it where retreat runs away. Two
@@ -41,14 +43,23 @@ from .config import DomainConfig
 from .observations import Observations
 
 
+#: Geometry keys that only mean anything under one ``wall_profile``.
+_PROFILE_ONLY_KEYS = {
+    "confined": frozenset({"channel_half_width", "wall_scale"}),
+    "power": frozenset({"wall_exponent"}),
+}
+
+
 @dataclasses.dataclass(frozen=True)
 class SyntheticGeometry:
     r"""Knobs for the idealized trough. All lengths in meters."""
 
     Lx: float = 200e3
-    Ly: float = 40e3
+    #: Width chosen so the confining walls top out right at the domain edges -
+    #: a valley basin with no flat plateau flanks outside it.
+    Ly: float = 56e3
     nx: int = 100
-    ny: int = 24
+    ny: int = 32
 
     #: Bed elevation at the inflow boundary.
     bed_inland: float = 300.0
@@ -60,10 +71,20 @@ class SyntheticGeometry:
     sill_center: float = 120e3
     #: Along-flow half-width of the sill.
     sill_width: float = 20e3
+    #: Across-flow bed profile: ``"confined"`` for MISMIP+-style sigmoid valley
+    #: walls (topographic confinement, the default), or ``"power"`` for the
+    #: legacy ``wall_height * |y_hat|**wall_exponent`` trough.
+    wall_profile: str = "confined"
     #: Height of the trough walls above the trough floor.
-    wall_height: float = 800.0
-    #: Exponent controlling wall steepness; higher is more flat-bottomed.
+    wall_height: float = 500.0
+    #: Exponent controlling wall steepness; ``"power"`` profile only.
     wall_exponent: float = 4.0
+    #: Half-width of the flat channel floor, meters (``"confined"`` only). The
+    #: walls rise outside ``|y - Ly/2| > channel_half_width``.
+    channel_half_width: float = 18e3
+    #: Length scale over which the confining walls rise, meters
+    #: (``"confined"`` only; MISMIP+ uses 4 km).
+    wall_scale: float = 4e3
 
     #: Surface elevation at the inflow boundary, initial condition.
     surface_inland: float = 2100.0
@@ -105,13 +126,47 @@ class SyntheticGeometry:
     #: Terminus speed used to scale the initial velocity guess.
     velocity_front: float = 800.0
 
+    def __post_init__(self):
+        if self.wall_profile not in _PROFILE_ONLY_KEYS:
+            raise ValueError(
+                f"unknown wall_profile {self.wall_profile!r}; "
+                f"expected one of {sorted(_PROFILE_ONLY_KEYS)}"
+            )
+        if self.wall_profile != "confined":
+            return
+        if self.channel_half_width + 2 * self.wall_scale > self.Ly / 2:
+            raise ValueError(
+                f"channel_half_width {self.channel_half_width} plus two wall "
+                f"scales (2 x {self.wall_scale}) exceeds the domain half-width "
+                f"{self.Ly / 2}, so the confining walls have no room to rise. "
+                "With channel_half_width >= Ly/2 both sigmoids stay on their "
+                "flat tails, the across-flow bed is effectively flat, and the "
+                "confinement silently disappears - the channel then flows like "
+                "an unconfined slab. Widen Ly or narrow channel_half_width."
+            )
+
     @staticmethod
     def from_config(config: DomainConfig) -> "SyntheticGeometry":
         fields = {f.name for f in dataclasses.fields(SyntheticGeometry)}
         unknown = set(config.geometry) - fields
         if unknown:
             raise ValueError(f"unknown [geometry] keys: {sorted(unknown)}")
-        return SyntheticGeometry(**config.geometry)
+        geometry = SyntheticGeometry(**config.geometry)
+        inapplicable = sorted(
+            (key, profile)
+            for profile, keys in _PROFILE_ONLY_KEYS.items()
+            if profile != geometry.wall_profile
+            for key in keys & set(config.geometry)
+        )
+        if inapplicable:
+            detail = ", ".join(
+                f"{key} (wall_profile {profile!r} only)" for key, profile in inapplicable
+            )
+            raise ValueError(
+                f"[geometry] keys set here do not apply under wall_profile "
+                f"{geometry.wall_profile!r} and would be silently ignored: {detail}"
+            )
+        return geometry
 
     def sticky_bumps(self) -> list:
         r"""``(x, y, amplitude, radius)`` for each sticky spot.
@@ -184,17 +239,47 @@ def build_synthetic_mesh(config: DomainConfig):
 
 
 def bed_elevation(mesh, geometry: SyntheticGeometry, Q):
-    r"""Trough bed: linear ramp plus a Gaussian sill, with steep side walls."""
+    r"""Bed: along-flow ramp + sill, with across-flow valley confinement.
+
+    The along-flow profile is unchanged (a linear ramp from above to below sea
+    level plus a Gaussian sill - the grounding-line testbed). The across-flow
+    profile is either
+
+    * ``"confined"`` (default): the MISMIP+ across-flow form - a flat channel
+      floor of half-width ``channel_half_width`` bounded by sigmoid walls that
+      rise ``wall_height`` over a length ``wall_scale``. This **topographically
+      confines** the ice: it cannot flow up over the walls, so the margins thin
+      to zero against rising bed with no lateral boundary condition (which
+      matters because a Dirichlet side-wall BC cannot be taped by tlm_adjoint).
+      The domain width should end where the walls top out, so there are no flat
+      plateau flanks outside the valley.
+    * ``"power"``: the legacy ``wall_height * |y_hat|**wall_exponent`` trough.
+    """
     x, y = firedrake.SpatialCoordinate(mesh)
 
     ramp = geometry.bed_inland + (geometry.bed_front - geometry.bed_inland) * x / geometry.Lx
     sill = geometry.sill_height * exp(
         -(((x - geometry.sill_center) / geometry.sill_width) ** 2)
     )
-    ŷ = (y - geometry.Ly / 2) / (geometry.Ly / 2)
-    # abs() so a non-even exponent doesn't invert one wall or (for a fractional
-    # exponent) produce NaN over the y < Ly/2 half from a negative base.
-    walls = geometry.wall_height * abs(ŷ) ** geometry.wall_exponent
+
+    if geometry.wall_profile == "confined":
+        w_c = Constant(geometry.channel_half_width)
+        f_c = Constant(geometry.wall_scale)
+        y_r = y - geometry.Ly / 2
+        walls = geometry.wall_height * (
+            1 / (1 + exp(-2 * (y_r - w_c) / f_c))
+            + 1 / (1 + exp(+2 * (y_r + w_c) / f_c))
+        )
+    elif geometry.wall_profile == "power":
+        ŷ = (y - geometry.Ly / 2) / (geometry.Ly / 2)
+        # abs() so a non-even exponent doesn't invert one wall or (for a
+        # fractional exponent) produce NaN over the y < Ly/2 half.
+        walls = geometry.wall_height * abs(ŷ) ** geometry.wall_exponent
+    else:
+        raise ValueError(
+            f"unknown wall_profile {geometry.wall_profile!r}; "
+            "expected 'confined' or 'power'"
+        )
 
     return firedrake.Function(Q).interpolate(ramp + sill + walls)
 
@@ -270,8 +355,8 @@ def initial_geometry(mesh, geometry: SyntheticGeometry, Q):
 
     The **surface** is prescribed as a function of along-flow distance only, and
     thickness follows from the bed. Real ice surfaces are smooth where the bed is
-    rough, and this trough has 800 m walls: prescribing thickness instead leaves
-    the surface 800 m higher at the margins than mid-channel, which produces an
+    rough, and this trough has 500 m walls: prescribing thickness instead leaves
+    the surface 500 m higher at the margins than mid-channel, which produces an
     enormous cross-flow driving stress and blows the model up on the first step.
 
     Flotation is then applied, which is what puts the grounding line somewhere
